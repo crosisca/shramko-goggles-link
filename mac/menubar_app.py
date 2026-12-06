@@ -26,6 +26,7 @@ PYTHON = str(ROOT / '.venv' / 'bin' / 'python')        # uv venv runs the actual
 LAUNCHER = str(ROOT / 'mac' / 'goggles_link_mac.py')
 # The native ScreenCaptureKit + VideoToolbox helper (macos-native/build.sh): GPU scaling, no FFmpeg queues.
 NATIVE_HELPER = ROOT / 'macos-native' / 'sgl-capture'
+EXIT_UNTOUCHED = 3      # goggles_link_mac.EXIT_UNTOUCHED: that run never reached the goggles
 _DELEGATE = None
 
 
@@ -48,6 +49,8 @@ class GogglesDelegate(NSObject):
         self.proc = None
         self.zoom = 1.0
         self._ever_started = False
+        # True once a launcher run since the last hard Stop may have left something on the goggles
+        self._touched = False
         # True after a hard Stop: the receiver was taken down, so the next start must not reuse it
         self._redeploy_next = False
         self._worker = None             # the thread of a stop in progress (see _busy)
@@ -136,6 +139,8 @@ class GogglesDelegate(NSObject):
     @objc.python_method
     def _kill_sender(self):
         p = self.proc
+        if p and p.poll() != EXIT_UNTOUCHED:
+            self._touched = True        # it runs, or it ended after reaching the goggles
         if p and p.poll() is None:
             try:
                 os.killpg(os.getpgid(p.pid), signal.SIGTERM)
@@ -155,9 +160,12 @@ class GogglesDelegate(NSObject):
     def _stop_hard(self):
         # for Stop / quit: also repaint the goggles' normal view
         self._busy(self._kill_sender)
-        if self._ever_started:
+        if self._touched:
             self._restore_goggles()
             self._redeploy_next = True
+        elif self._ever_started:
+            _log('nothing of ours reached the goggles: no cleanup needed')
+        self._touched = False
         _log('stopped (hard)')
 
     @objc.python_method

@@ -17,6 +17,7 @@ def _app(monkeypatch, run):
     app.proc = None
     app.zoom = 1.0
     app._ever_started = True
+    app._touched = True         # a run reached the goggles: Stop cleans up
     app._redeploy_next = False
     app._worker = None
     module_globals = type(app)._busy.__globals__

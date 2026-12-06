@@ -54,6 +54,7 @@ def _app(monkeypatch):
     app.proc = None
     app.zoom = 1.0
     app._ever_started = False
+    app._touched = False
     app._redeploy_next = False
     started = []
 

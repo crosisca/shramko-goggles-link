@@ -25,6 +25,10 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# Exit code of a streaming run that failed before anything of ours reached the goggles (no receiver, no
+# SELinux write): Goggles.app then has nothing to clean up and shows no "cleanup did not finish" dialog.
+EXIT_UNTOUCHED = 3
+_RUN = {'untouched': False}
 for p in (ROOT / 'orchestrator', ROOT / 'eyepiece-pc'):
     sys.path.insert(0, str(p))
 
@@ -159,6 +163,7 @@ def main():
     # run (already_deployed) has its watchdog too, so this run keeps it alive and stops it on SIGHUP as well.
     import deadman
     adopted = False
+    _RUN['untouched'] = True
     try:
         adopted = not args.redeploy and already_deployed(adb)
         deadman.install(adb, active=lambda: adopted or deadman.session_active(deploy.SESSION), log=say)
@@ -186,6 +191,7 @@ def main():
         # Stop only when something of ours runs, as stop_once does in shramko_goggles_link.py: a run that
         # never reached the goggles has nothing to give back and must not print the power-cycle line.
         ours = adopted or any(deploy.SESSION.get(k) for k in ('receiver_started', 'selinux_wrote', 'unrestorable'))
+        _RUN['untouched'] = not ours
         if ours and not args.no_restore and not args.no_stream:
             deploy.stop_receiver(adb, log=say, warn=say)
 
@@ -201,5 +207,17 @@ def already_deployed(adb):
         return False
 
 
+def run_main():
+    """main(); a failed streaming run that never reached the goggles exits with EXIT_UNTOUCHED."""
+    try:
+        main()
+    except SystemExit as e:
+        if e.code in (None, 0) or not _RUN['untouched']:
+            raise
+        if not isinstance(e.code, int):
+            print(e.code, file=sys.stderr)
+        raise SystemExit(EXIT_UNTOUCHED) from None
+
+
 if __name__ == '__main__':
-    main()
+    run_main()
