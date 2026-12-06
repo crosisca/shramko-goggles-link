@@ -54,20 +54,27 @@ class GogglesDelegate(NSObject):
         # True after a hard Stop: the receiver was taken down, so the next start must not reuse it
         self._redeploy_next = False
         self._worker = None             # the thread of a stop in progress (see _busy)
+        self._stopping = False          # a hard Stop is running (its "Stopping..." window is up)
+        self._stopping_panel = None
         # defer so launch finishes before the first dialog
         self.performSelector_withObject_afterDelay_('run:', None, 0.2)
 
     # any quit (Cmd-Q, Dock > Quit, our Quit button) cleans up and unfreezes the goggles
     def applicationWillTerminate_(self, _note):
-        if self._worker is not None and self._worker.is_alive():
-            self._worker.join(timeout=70)   # a Stop is already cleaning up: let it finish
+        if self._stopping:
+            if self._worker is not None and self._worker.is_alive():
+                self._worker.join(timeout=70)   # a Stop is already cleaning up: let it finish
             return
         self._stop_hard()
 
     # clicking the Dock icon while already running re-runs the flow
     def applicationShouldHandleReopen_hasVisibleWindows_(self, _app, _flag):
-        if self._worker is not None and self._worker.is_alive():
-            return True                     # still stopping: the flow continues by itself
+        if self._stopping:
+            # still stopping: show its window again; the flow continues by itself afterwards
+            if self._stopping_panel is not None:
+                NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+                self._stopping_panel.makeKeyAndOrderFront_(None)
+            return True
         if not (self.proc and self.proc.poll() is None):
             self.run_(None)
         return True
@@ -159,14 +166,51 @@ class GogglesDelegate(NSObject):
     @objc.python_method
     def _stop_hard(self):
         # for Stop / quit: also repaint the goggles' normal view
-        self._busy(self._kill_sender)
-        if self._touched:
-            self._restore_goggles()
-            self._redeploy_next = True
-        elif self._ever_started:
-            _log('nothing of ours reached the goggles: no cleanup needed')
-        self._touched = False
+        self._stopping = True
+        self._stopping_panel = self._show_stopping()
+        try:
+            self._busy(self._kill_sender)
+            if self._touched:
+                self._restore_goggles()
+                self._redeploy_next = True
+            elif self._ever_started:
+                _log('nothing of ours reached the goggles: no cleanup needed')
+            self._touched = False
+        finally:
+            self._hide_stopping()
+            self._stopping = False
         _log('stopped (hard)')
+
+    @objc.python_method
+    def _show_stopping(self):
+        """A small "Stopping..." window with a spinner while Stop cleans up (the app has no other window,
+        so without it the app looks gone). None where AppKit is not loaded (tests)."""
+        try:
+            from AppKit import (NSBackingStoreBuffered, NSMakeRect, NSPanel, NSProgressIndicator,
+                                NSProgressIndicatorStyleSpinning, NSTextField, NSWindowStyleMaskTitled)
+        except ImportError:
+            return None
+        panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(0, 0, 380, 90), NSWindowStyleMaskTitled, NSBackingStoreBuffered, False)
+        panel.setTitle_('Goggles')
+        panel.setReleasedWhenClosed_(False)
+        spinner = NSProgressIndicator.alloc().initWithFrame_(NSMakeRect(24, 29, 32, 32))
+        spinner.setStyle_(NSProgressIndicatorStyleSpinning)
+        spinner.startAnimation_(None)
+        label = NSTextField.labelWithString_('Stopping\u2026 restoring the goggles\u2019 normal view.')
+        label.setFrame_(NSMakeRect(70, 35, 290, 20))
+        panel.contentView().addSubview_(spinner)
+        panel.contentView().addSubview_(label)
+        panel.center()
+        NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        panel.makeKeyAndOrderFront_(None)
+        return panel
+
+    @objc.python_method
+    def _hide_stopping(self):
+        panel, self._stopping_panel = getattr(self, '_stopping_panel', None), None
+        if panel is not None:
+            panel.orderOut_(None)
 
     @objc.python_method
     def _restore_goggles(self):
@@ -175,6 +219,7 @@ class GogglesDelegate(NSObject):
         # The cleanup runs off the main thread; only the dialog stays here (AppKit is main-thread only).
         tail = self._busy(self._cleanup_goggles)
         if tail is not None:
+            self._hide_stopping()           # the dialog replaces the "Stopping..." window
             self._alert('Goggles cleanup did not finish',
                         tail or 'Power the goggles off and on.', ['OK'])
 

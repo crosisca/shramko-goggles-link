@@ -72,7 +72,80 @@ def test_quit_during_a_stop_waits_for_it(monkeypatch):
     done = threading.Event()
     app._worker = threading.Thread(target=lambda: (time.sleep(0.2), done.set()))
     app._worker.start()
+    app._stopping = True                        # a hard Stop is running
     stops = []
     app._stop_hard = lambda: stops.append(1)
     app.applicationWillTerminate_(None)
     assert done.is_set() and stops == []        # waited, and no second cleanup on top of the first
+
+
+# Fork (my-mac): a "Stopping..." window stays up for the whole hard Stop, so the app does not look gone.
+class Panel:
+    def __init__(self, log):
+        self.log = log
+
+    def makeKeyAndOrderFront_(self, _sender):
+        self.log.append('front')
+
+    def orderOut_(self, _sender):
+        self.log.append('hidden')
+
+
+def _with_panel(app, log):
+    def show():
+        log.append('shown')
+        return Panel(log)
+    app._show_stopping = show
+    app._stopping = False
+    app._stopping_panel = None
+
+
+def test_stopping_window_is_up_for_the_whole_stop(monkeypatch):
+    log = []
+
+    def run(cmd, **kwargs):
+        log.append('cleanup')
+        return _finished(0)
+
+    app, alerts, _pumps = _app(monkeypatch, run)
+    _with_panel(app, log)
+    app._stop_hard()
+    assert log == ['shown', 'cleanup', 'hidden']
+    assert app._stopping is False and app._stopping_panel is None
+
+
+def test_stopping_window_goes_before_the_failed_cleanup_dialog(monkeypatch):
+    log = []
+    app, _alerts, _pumps = _app(monkeypatch, lambda cmd, **kwargs: _finished(1, 'Power the goggles off and on.\n'))
+    _with_panel(app, log)
+    app._alert = lambda title, info, buttons: log.append('dialog')
+    app._stop_hard()
+    assert log[:3] == ['shown', 'hidden', 'dialog'] and log.count('hidden') == 1
+
+
+def test_dock_click_while_stopping_fronts_the_window(monkeypatch):
+    log = []
+    app, _alerts, _pumps = _app(monkeypatch, lambda cmd, **kwargs: _finished(0))
+    module_globals = type(app)._busy.__globals__
+    monkeypatch.setitem(module_globals, 'NSApplication', type('App', (), {
+        'sharedApplication': staticmethod(lambda: type('A', (), {'activateIgnoringOtherApps_': lambda s, f: None})())}))
+    flows = []
+    app.run_ = lambda arg: flows.append(arg)
+    app._stopping = True
+    app._stopping_panel = Panel(log)
+    assert app.applicationShouldHandleReopen_hasVisibleWindows_(None, False) is True
+    assert log == ['front'] and flows == []
+
+
+def test_window_is_hidden_even_if_the_stop_fails(monkeypatch):
+    log = []
+    app, _alerts, _pumps = _app(monkeypatch, lambda cmd, **kwargs: _finished(0))
+    _with_panel(app, log)
+
+    def boom():
+        raise RuntimeError('kill failed')
+
+    app._kill_sender = boom
+    with pytest.raises(RuntimeError):
+        app._stop_hard()
+    assert log == ['shown', 'hidden'] and app._stopping is False
