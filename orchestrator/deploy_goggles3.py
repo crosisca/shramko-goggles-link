@@ -53,6 +53,8 @@ SESSION = {'selinux_addr': None, 'selinux_wrote': False, 'blocked': False, 'rece
            'wd_cgroup': None,   # 'outside'/'inside'/'unknown': the watchdog's cpuacct group, last read (D7)
            'wd_cgroup_warned': False}   # an 'inside' was seen and warned in this process: no wait, no warning again
 EP_PORT = 42420
+BRIDGE_LOCAL = '0100007F:%04X' % EP_PORT     # 127.0.0.1:42420 as /proc/net/tcp writes it
+TCP_LISTEN = '0A'                            # st column of a listening socket in /proc/net/tcp
 MODS = ['hook_overlay.so', 'hook_menu.so', 'mod_zuim_eyepiece.so']
 BRIDGE_REMOTE = '/vendor/natartos/apps/eyepiece/eyepiece_bridge'
 
@@ -60,6 +62,17 @@ BRIDGE_REMOTE = '/vendor/natartos/apps/eyepiece/eyepiece_bridge'
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 # No mDNS discovery: without it adb opens no network socket, so Windows Firewall has nothing to ask about.
 ADB_ENV = dict(os.environ, ADB_MDNS='0')
+
+
+def bridge_listening(tcp):
+    """True when the /proc/net/tcp text `tcp` has the bridge's listening socket: local 127.0.0.1:42420
+    in state LISTEN. The address alone is not enough: a connection to the bridge that just closed keeps
+    the same local address (TIME_WAIT, CLOSE...) for up to a minute after the bridge is gone."""
+    for line in (tcp if isinstance(tcp, str) else '').splitlines():
+        f = line.split()
+        if len(f) >= 4 and f[1] == BRIDGE_LOCAL and f[3] == TCP_LISTEN:
+            return True
+    return False
 
 
 def wanted_bus_name():
@@ -1014,7 +1027,7 @@ def deploy(adb, log=print, warn=None, buttons=False):
                   % (BRIDGE_REMOTE, ' -b' if buttons else '', metrics))
         # -b only with --goggles-buttons: the bridge holds the goggles buttons and ends on Back (lane p131-b2)
         time.sleep(3)
-        listening = '0100007F:A5B4' in adb.shell('cat /proc/net/tcp')
+        listening = bridge_listening(adb.shell('cat /proc/net/tcp'))
         if not listening:
             raise SystemExit('bridge not listening on %d; see adb shell cat /data/local/tmp/eyepiece.log' % EP_PORT)
         adb.forward(EP_PORT)

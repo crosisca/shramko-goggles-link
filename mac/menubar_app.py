@@ -34,6 +34,8 @@ class GogglesDelegate(NSObject):
         self.proc = None
         self.zoom = 1.0
         self._ever_started = False
+        # True after a hard Stop: the receiver was taken down, so the next start must not reuse it
+        self._redeploy_next = False
         # defer so launch finishes before the first dialog
         self.performSelector_withObject_afterDelay_('run:', None, 0.2)
 
@@ -77,6 +79,9 @@ class GogglesDelegate(NSObject):
         cmd = [PYTHON, LAUNCHER, '--source', source, '--no-restore']
         if self.zoom > 1.0:
             cmd += ['--zoom', str(self.zoom)]
+        if self._redeploy_next:
+            cmd.append('--redeploy')
+            self._redeploy_next = False
         _log('starting', source, 'zoom', self.zoom)
         self._ever_started = True
         # apps launched from Finder get a bare PATH without Homebrew: add it for adb/ffmpeg
@@ -108,6 +113,7 @@ class GogglesDelegate(NSObject):
         self._kill_sender()
         if self._ever_started:
             self._restore_goggles()
+            self._redeploy_next = True
         _log('stopped (hard)')
 
     @objc.python_method

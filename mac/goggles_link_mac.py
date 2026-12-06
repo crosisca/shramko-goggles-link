@@ -135,6 +135,7 @@ def main():
     p.add_argument('--stop-receiver', action='store_true',
                    help='stop the receiver and restore the goggles, then exit')
     p.add_argument('--adb')
+    p.add_argument('--redeploy', action='store_true', help='redo the full setup even if the receiver looks ready')
     p.add_argument('--no-stream', action='store_true')
     p.add_argument('--no-restore', action='store_true',
                    help='leave the receiver installed and the watchdog running when the stream ends')
@@ -159,7 +160,7 @@ def main():
     import deadman
     adopted = False
     try:
-        adopted = already_deployed(adb)
+        adopted = not args.redeploy and already_deployed(adb)
         deadman.install(adb, active=lambda: adopted or deadman.session_active(deploy.SESSION), log=say)
         if adopted:
             say('Goggles already set up \u2014 starting video...')
@@ -195,8 +196,7 @@ def already_deployed(adb):
     try:
         if not adb.online():
             return False
-        tcp = adb.shell('cat /proc/net/tcp 2>/dev/null') or ''
-        return '0100007F:A5B4' in tcp        # bridge listening on 127.0.0.1:42420 (0xA5B4)
+        return deploy.bridge_listening(adb.shell('cat /proc/net/tcp 2>/dev/null'))
     except Exception:  # noqa: BLE001
         return False
 
