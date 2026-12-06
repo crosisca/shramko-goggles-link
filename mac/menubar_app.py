@@ -11,8 +11,10 @@ Needs a framework Python (.venv-gui) — see mac/setup.sh.
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 import objc
@@ -27,6 +29,37 @@ LAUNCHER = str(ROOT / 'mac' / 'goggles_link_mac.py')
 # The native ScreenCaptureKit + VideoToolbox helper (macos-native/build.sh): GPU scaling, no FFmpeg queues.
 NATIVE_HELPER = ROOT / 'macos-native' / 'sgl-capture'
 EXIT_UNTOUCHED = 3      # goggles_link_mac.EXIT_UNTOUCHED: that run never reached the goggles
+PICTURE_LINE = 'PICTURE IN GOGGLES'
+
+# Launcher output -> what the "Connecting..." window says. First match wins; unknown lines keep the last text.
+STEPS = (
+    ('PICTURE IN GOGGLES', 'Picture is up.'),
+    ('Streaming with', 'Waiting for the first picture in Goggles3\u2026'),
+    ('Choosing how to grab', 'Starting the screen capture\u2026'),
+    ('[6/6]', 'Setting up Goggles3 (6/6): starting the receiver\u2026'),
+    ('[5/6]', 'Setting up Goggles3 (5/6): restarting the DJI display with the receiver\u2026'),
+    ('[4/6]', 'Setting up Goggles3 (4/6)\u2026'),
+    ('[3/6]', 'Setting up Goggles3 (3/6): checking files\u2026'),
+    ('[2/6]', 'Setting up Goggles3 (2/6)\u2026'),
+    ('[1/6]', 'Setting up Goggles3 (1/6)\u2026'),
+    ('already set up', 'Goggles3 is already set up: starting video\u2026'),
+    ('Waiting for adb', 'Waiting for Goggles3 to reconnect\u2026'),
+    ('Enabling temporary service mode', 'Switching Goggles3 to service mode (this step can take ~20 s)\u2026'),
+    ('Already in service mode', 'Goggles3 is already in service mode\u2026'),
+    ('Model:', 'Goggles3 answered. Preparing\u2026'),
+    ('not answering yet', 'Goggles3 is still starting up: waiting for it to answer\u2026'),
+    ('silent for', 'Goggles3 has not answered yet: is it switched on?'),
+    ('Goggles found', 'Found Goggles3 on USB: waiting for it to answer\u2026'),
+)
+FIRST_STEP = 'Looking for Goggles3 on USB\u2026'
+
+
+def step_for(line):
+    """The window text for one launcher output line, or None when the line says nothing new."""
+    for key, text in STEPS:
+        if key in line:
+            return text
+    return None
 _DELEGATE = None
 
 
@@ -56,6 +89,9 @@ class GogglesDelegate(NSObject):
         self._worker = None             # the thread of a stop in progress (see _busy)
         self._stopping = False          # a hard Stop is running (its "Stopping..." window is up)
         self._stopping_panel = None
+        self._status = {'step': FIRST_STEP, 'picture': False, 'lines': deque(maxlen=40)}
+        self._reader = None
+        self._cancel = False
         # defer so launch finishes before the first dialog
         self.performSelector_withObject_afterDelay_('run:', None, 0.2)
 
@@ -75,9 +111,17 @@ class GogglesDelegate(NSObject):
                 NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
                 self._stopping_panel.makeKeyAndOrderFront_(None)
             return True
+        if getattr(self, '_connecting_panel', None) is not None:
+            NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+            self._connecting_panel.makeKeyAndOrderFront_(None)
+            return True
         if not (self.proc and self.proc.poll() is None):
             self.run_(None)
         return True
+
+    # the Cancel button of the "Connecting..." window
+    def cancelConnect_(self, _sender):
+        self._cancel = True
 
     def run_(self, _arg):
         self._flow()
@@ -141,7 +185,34 @@ class GogglesDelegate(NSObject):
         # apps launched from Finder get a bare PATH without Homebrew: add it for adb/ffmpeg
         env = dict(os.environ)
         env['PATH'] = '/opt/homebrew/bin:/usr/local/bin:' + env.get('PATH', '/usr/bin:/bin')
-        self.proc = subprocess.Popen(cmd, cwd=str(ROOT), start_new_session=True, env=env)
+        env['PYTHONUNBUFFERED'] = '1'       # each line reaches the "Connecting..." window as it is printed
+        self._status = {'step': FIRST_STEP, 'picture': False, 'lines': deque(maxlen=40)}
+        self.proc = subprocess.Popen(cmd, cwd=str(ROOT), start_new_session=True, env=env,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        out = getattr(self.proc, 'stdout', None)
+        self._reader = None
+        if out is not None:
+            self._reader = threading.Thread(target=self._read_output, args=(out, self._status),
+                                            name='goggles-output', daemon=True)
+            self._reader.start()
+
+    @objc.python_method
+    def _read_output(self, out, status):
+        """Worker thread: copy the launcher's output to the log unchanged and note the current step."""
+        for raw in iter(out.readline, b''):
+            line = raw.decode('utf-8', 'replace')
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            line = line.strip()
+            if not line:
+                continue
+            status['lines'].append(line)
+            step = step_for(line)
+            if step:
+                status['step'] = step
+            if PICTURE_LINE in line:
+                status['picture'] = True
+        out.close()
 
     @objc.python_method
     def _kill_sender(self):
@@ -205,6 +276,88 @@ class GogglesDelegate(NSObject):
         NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
         panel.makeKeyAndOrderFront_(None)
         return panel
+
+    @objc.python_method
+    def _show_connecting(self, what):
+        """The "Connecting..." window: spinner, the current step, seconds so far, Cancel.
+        (None, None, None) where AppKit is not loaded (tests)."""
+        try:
+            from AppKit import (NSBackingStoreBuffered, NSButton, NSMakeRect, NSPanel, NSProgressIndicator,
+                                NSProgressIndicatorStyleSpinning, NSTextField, NSWindowStyleMaskTitled)
+        except ImportError:
+            return None, None, None
+        panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(0, 0, 460, 132), NSWindowStyleMaskTitled, NSBackingStoreBuffered, False)
+        panel.setTitle_('GogglesApp')
+        panel.setReleasedWhenClosed_(False)
+        spinner = NSProgressIndicator.alloc().initWithFrame_(NSMakeRect(24, 72, 32, 32))
+        spinner.setStyle_(NSProgressIndicatorStyleSpinning)
+        spinner.startAnimation_(None)
+        title = NSTextField.labelWithString_('Connecting to Goggles3 to show %s\u2026' % what)
+        title.setFrame_(NSMakeRect(70, 92, 370, 20))
+        step = NSTextField.wrappingLabelWithString_(FIRST_STEP)
+        step.setFrame_(NSMakeRect(70, 50, 370, 36))
+        elapsed = NSTextField.labelWithString_('0 s')
+        elapsed.setFrame_(NSMakeRect(70, 20, 200, 18))
+        cancel = NSButton.buttonWithTitle_target_action_('Cancel', self, 'cancelConnect:')
+        cancel.setFrame_(NSMakeRect(350, 12, 90, 30))
+        for v in (spinner, title, step, elapsed, cancel):
+            panel.contentView().addSubview_(v)
+        panel.center()
+        NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        panel.makeKeyAndOrderFront_(None)
+        return panel, step, elapsed
+
+    @objc.python_method
+    def _await_picture(self, what):
+        """After _start: show the "Connecting..." window until the picture is in Goggles3 ('picture'), the
+        launcher ends without one ('failed') or Cancel is clicked ('cancel'). Changes nothing in the start."""
+        self._cancel = False
+        status = self._status
+        panel, step_label, elapsed_label = self._show_connecting(what)
+        self._connecting_panel = panel
+        t0 = time.monotonic()
+        shown = None
+        try:
+            while True:
+                if status['picture']:
+                    return 'picture'
+                if self._cancel:
+                    return 'cancel'
+                if self.proc is None or self.proc.poll() is not None:
+                    if self._reader is not None:
+                        self._reader.join(timeout=2)    # the last lines, then the verdict
+                    return 'picture' if status['picture'] else 'failed'
+                if step_label is not None:
+                    if status['step'] != shown:
+                        shown = status['step']
+                        step_label.setStringValue_(shown)
+                    elapsed_label.setStringValue_('%d s' % (time.monotonic() - t0))
+                _pump(0.1)
+        finally:
+            self._connecting_panel = None
+            if panel is not None:
+                panel.orderOut_(None)
+
+    @objc.python_method
+    def _failure_text(self):
+        """The launcher's last words before it ended without a picture (its own error message)."""
+        noise = ('[goggles]', 'send ', 'Traceback', 'File ', '^', 'objc[')
+        lines = [ln[:300] for ln in self._status['lines'] if not ln.startswith(noise)]
+        return '\n'.join(lines[-3:]) or 'The stream ended before a picture reached Goggles3.'
+
+    @objc.python_method
+    def _launch(self, source, what):
+        """_start, then wait for the picture. True when it is up; else stopped, told, and False."""
+        self._start(source)
+        result = self._await_picture(what)
+        if result == 'picture':
+            return True
+        reason = self._failure_text() if result == 'failed' else None
+        self._stop_hard()
+        if reason is not None:
+            self._alert('Could not start the stream', reason, ['OK'])
+        return False
 
     @objc.python_method
     def _hide_stopping(self):
@@ -273,24 +426,28 @@ class GogglesDelegate(NSObject):
                 return
             source = 'desktop' if i == 0 else 'test'
 
-            self._start(source)
             what = 'your screen' if source == 'desktop' else 'the test pattern'
+            if not self._launch(source, what):
+                continue                        # back to the menu (already stopped and told)
             # this dialog stays up while streaming; the stream runs in its own process
+            stopped = False
             while True:
                 j = self._alert('Streaming to goggles',
                                 'Sending %s to your DJI Goggles 3.\n\nZoom: %s\n\n'
                                 'Click Stop when you are done.'
                                 % (what, self._zoom_label()),
                                 ['Stop', 'Zoom', 'Restart'])
-                if j == 1:                      # cycle zoom and restart the stream (fast)
-                    self.zoom = {1.0: 1.5, 1.5: 2.0, 2.0: 1.0}[self.zoom]
-                    self._stop_soft(); self._start(source)
-                    continue
-                if j == 2:                      # restart (e.g. after a glitch) — fast
-                    self._stop_soft(); self._start(source)
+                if j in (1, 2):
+                    if j == 1:                  # cycle zoom and restart the stream (fast)
+                        self.zoom = {1.0: 1.5, 1.5: 2.0, 2.0: 1.0}[self.zoom]
+                    self._stop_soft()           # Zoom / Restart (e.g. after a glitch): fast reconnect
+                    if not self._launch(source, what):
+                        stopped = True
+                        break
                     continue
                 break                           # Stop
-            self._stop_hard()
+            if not stopped:
+                self._stop_hard()
             # loop back to the connected menu so they can restart or quit
 
     @objc.python_method
