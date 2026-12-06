@@ -31,6 +31,9 @@ else
   echo "WARNING: no Homebrew Python found. Run 'brew install python', then re-run this script."
 fi
 
+# Native screen capture helper (ScreenCaptureKit + VideoToolbox); Goggles.app uses it when it exists.
+bash macos-native/build.sh || echo "WARNING: native capture helper not built; the app uses FFmpeg capture."
+
 echo
 echo "ffmpeg: $(ffmpeg -version | head -1)"
 ffmpeg -hide_banner -encoders 2>/dev/null | grep -E "videotoolbox|libx264" || true

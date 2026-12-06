@@ -24,6 +24,8 @@ from PyObjCTools import AppHelper
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON = str(ROOT / '.venv' / 'bin' / 'python')        # uv venv runs the actual streamer
 LAUNCHER = str(ROOT / 'mac' / 'goggles_link_mac.py')
+# The native ScreenCaptureKit + VideoToolbox helper (macos-native/build.sh): GPU scaling, no FFmpeg queues.
+NATIVE_HELPER = ROOT / 'macos-native' / 'sgl-capture'
 _DELEGATE = None
 
 
@@ -118,6 +120,8 @@ class GogglesDelegate(NSObject):
         cmd = [PYTHON, LAUNCHER, '--source', source, '--no-restore']
         if self.zoom > 1.0:
             cmd += ['--zoom', str(self.zoom)]
+        if source == 'desktop' and self.zoom == 1.0 and os.access(NATIVE_HELPER, os.X_OK):
+            cmd += ['--capture', 'sck']     # the helper has no zoom path yet: zoomed runs use AVFoundation
         if self._redeploy_next:
             cmd.append('--redeploy')
             self._redeploy_next = False
