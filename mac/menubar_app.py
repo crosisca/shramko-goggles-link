@@ -11,6 +11,8 @@ Needs a framework Python (.venv-gui) — see mac/setup.sh.
 import os
 import signal
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import objc
@@ -29,6 +31,16 @@ def _log(*a):
     print('[goggles]', *a, flush=True)
 
 
+def _pump(seconds):
+    """Let the app's event loop run for `seconds` (plain sleep where AppKit is not loaded, as in tests)."""
+    try:
+        from Foundation import NSDate, NSRunLoop
+    except ImportError:
+        time.sleep(seconds)
+        return
+    NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(seconds))
+
+
 class GogglesDelegate(NSObject):
     def applicationDidFinishLaunching_(self, _note):
         self.proc = None
@@ -36,15 +48,21 @@ class GogglesDelegate(NSObject):
         self._ever_started = False
         # True after a hard Stop: the receiver was taken down, so the next start must not reuse it
         self._redeploy_next = False
+        self._worker = None             # the thread of a stop in progress (see _busy)
         # defer so launch finishes before the first dialog
         self.performSelector_withObject_afterDelay_('run:', None, 0.2)
 
     # any quit (Cmd-Q, Dock > Quit, our Quit button) cleans up and unfreezes the goggles
     def applicationWillTerminate_(self, _note):
+        if self._worker is not None and self._worker.is_alive():
+            self._worker.join(timeout=70)   # a Stop is already cleaning up: let it finish
+            return
         self._stop_hard()
 
     # clicking the Dock icon while already running re-runs the flow
     def applicationShouldHandleReopen_hasVisibleWindows_(self, _app, _flag):
+        if self._worker is not None and self._worker.is_alive():
+            return True                     # still stopping: the flow continues by itself
         if not (self.proc and self.proc.poll() is None):
             self.run_(None)
         return True
@@ -62,6 +80,27 @@ class GogglesDelegate(NSObject):
         for b in buttons:
             a.addButtonWithTitle_(b)
         return a.runModal() - NSAlertFirstButtonReturn      # 0-based button index
+
+    @objc.python_method
+    def _busy(self, fn):
+        """Run fn() in a worker thread and keep the event loop running until it returns, so a slow stop
+        (sender exit, then the checked cleanup on the goggles) does not leave the app "not responding".
+        Returns fn's result; re-raises its error."""
+        box = {}
+
+        def work():
+            try:
+                box['result'] = fn()
+            except BaseException as e:  # noqa: BLE001 - handed back to the caller
+                box['error'] = e
+
+        self._worker = threading.Thread(target=work, name='goggles-stop', daemon=True)
+        self._worker.start()
+        while self._worker.is_alive():
+            _pump(0.05)
+        if 'error' in box:
+            raise box['error']
+        return box.get('result')
 
     @objc.python_method
     def _goggles_connected(self):
@@ -104,13 +143,13 @@ class GogglesDelegate(NSObject):
     def _stop_soft(self):
         # for zoom / restart: stop the video but leave the goggles deployed, so the next
         # start reconnects in a second or two instead of redoing the whole setup
-        self._kill_sender()
+        self._busy(self._kill_sender)
         _log('sender stopped (soft)')
 
     @objc.python_method
     def _stop_hard(self):
         # for Stop / quit: also repaint the goggles' normal view
-        self._kill_sender()
+        self._busy(self._kill_sender)
         if self._ever_started:
             self._restore_goggles()
             self._redeploy_next = True
@@ -120,11 +159,20 @@ class GogglesDelegate(NSObject):
     def _restore_goggles(self):
         # The launcher runs with --no-restore so Zoom and Restart can reconnect quickly.
         # A hard Stop uses a fresh launcher process for the same checked cleanup as a normal run.
+        # The cleanup runs off the main thread; only the dialog stays here (AppKit is main-thread only).
+        tail = self._busy(self._cleanup_goggles)
+        if tail is not None:
+            self._alert('Goggles cleanup did not finish',
+                        tail or 'Power the goggles off and on.', ['OK'])
+
+    @objc.python_method
+    def _cleanup_goggles(self):
+        """The checked cleanup (worker thread, no UI). None when it finished, else the tail of its output."""
         cmd = [PYTHON, LAUNCHER, '--stop-receiver']
         try:
             result = subprocess.run(cmd, cwd=str(ROOT), timeout=60, capture_output=True, text=True)
             if result.returncode == 0:
-                return
+                return None
             output = (result.stdout or '') + (result.stderr or '')
             _log('full goggles cleanup failed:', output)
         except Exception as e:  # noqa: BLE001
@@ -143,9 +191,7 @@ class GogglesDelegate(NSObject):
             _log('goggles repaint request could not run:', e)
         # After `ended` or `left` the goggles can stay permissive until power-off: the user sees the
         # tail of the cleanup output (its recovery line) in a dialog, not only in the log.
-        tail = '\n'.join(output.strip().splitlines()[-6:])
-        self._alert('Goggles cleanup did not finish',
-                    tail or 'Power the goggles off and on.', ['OK'])
+        return '\n'.join(output.strip().splitlines()[-6:])
 
     # ---- the flow -------------------------------------------------------
     @objc.python_method
