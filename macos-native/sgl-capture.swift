@@ -462,6 +462,8 @@ func listContent() async throws {
 
 signal(SIGPIPE, SIG_IGN)
 let options = parseOptions()
+/// Objects that must live until exit (SCStream does not retain its outputs).
+var keepAlive: [AnyObject] = []
 
 if #available(macOS 12.3, *), options.list {
     Task {
@@ -479,6 +481,9 @@ if #available(macOS 12.3, *), options.list {
     do {
         let encoder = try Encoder(opts: options)
         let capture = Capture(encoder: encoder, opts: options)
+        // SCStream holds its stream output weakly and nothing else here keeps `capture` once the Task
+        // below finishes, so without this the output is freed right after start and no frame arrives.
+        keepAlive = [encoder, capture]
         Task {
             do {
                 try await capture.start()
