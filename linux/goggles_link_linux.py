@@ -143,8 +143,7 @@ def already_deployed(adb):
     try:
         if not adb.online():
             return False
-        tcp = adb.shell('cat /proc/net/tcp 2>/dev/null') or ''
-        return '0100007F:A5B4' in tcp        # bridge listening on 127.0.0.1:42420 (0xA5B4)
+        return deploy.bridge_listening(adb.shell('cat /proc/net/tcp 2>/dev/null'))
     except Exception:  # noqa: BLE001
         return False
 
