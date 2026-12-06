@@ -117,7 +117,7 @@ class GogglesDelegate(NSObject):
     def _start(self, source):
         if self.proc and self.proc.poll() is None:
             return
-        cmd = [PYTHON, LAUNCHER, '--source', source, '--no-restore']
+        cmd = [PYTHON, LAUNCHER, '--source', source, '--no-restore', '--fixed-fps']
         if self.zoom > 1.0:
             cmd += ['--zoom', str(self.zoom)]
         if source == 'desktop' and self.zoom == 1.0 and os.access(NATIVE_HELPER, os.X_OK):

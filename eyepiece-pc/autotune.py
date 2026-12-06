@@ -436,6 +436,9 @@ STEP_LOW_FPS = 50
 STEP_MBIT_FACTOR = 0.75
 STEP_IDR_FACTOR = 0.9
 STEP_IDR_FLOOR = 0.5
+# Fork (my-mac), --fixed-fps: no step-down for a low send rate or a hot GPU, so no step-up either; the
+# bitrate step for a picture over the 1 MiB cap stays (the goggles drop such pictures).
+LOAD_STEPS = True
 
 
 def _default_temps():
@@ -451,9 +454,10 @@ class StepPolicy:
     """State of the step-down/step-up policy across one session. `temps` -> {gpu name: C};
     `clock` -> seconds. Both injectable for tests."""
 
-    def __init__(self, base_fps, base_mbit, encoder=None, temps=None, clock=None):
+    def __init__(self, base_fps, base_mbit, encoder=None, temps=None, clock=None, load_steps=None):
         import time
         self.base_fps, self.base_mbit, self.encoder = int(base_fps), float(base_mbit), encoder
+        self.load_steps = LOAD_STEPS if load_steps is None else bool(load_steps)
         self.temps = temps or _default_temps
         self.clock = clock or time.monotonic
         self.level = 0              # 0 = base, 1 = first step, 2 = second step
@@ -537,6 +541,8 @@ class StepPolicy:
                                 '(x%.1f), no further bitrate step for big pictures' % (nm, STEP_IDR_FLOOR))
             return nf, nm, 'step-down: picture over the 1 MiB cap, bitrate -10 %% -> %.1f Mbit/s' % nm
         self._observe(stats, fps)
+        if not self.load_steps:
+            return None
         if self.level >= len(self.steps()) - 1 or not self._gap_ok():
             return None
         if self.low_windows >= STEP_LOW_WINDOWS:

@@ -2816,6 +2816,10 @@ def _analysis(log=print):
 
 
 def _run(args, log=print):
+    if getattr(args, 'fixed_fps', False):
+        import autotune
+        autotune.LOAD_STEPS = False
+        log('Fixed frame rate: no automatic step down to 50 fps.')
     ffmpeg = find_ffmpeg(args.ffmpeg)
     log('Choosing how to grab and encode the screen on this PC...')
     failed = {}                # first error per grabber that failed its probe (for the fallback note)
@@ -3107,6 +3111,9 @@ def parse_args(argv=None):
     p.add_argument('--monitor', default=None, metavar='N|NAME', help='monitor number or name for the plan')
     p.add_argument('--list-monitors', action='store_true', dest='list_monitors',
                    help='print the monitors and the GPU that owns each, then exit')
+    p.add_argument('--fixed-fps', action='store_true', dest='fixed_fps',
+                   help='keep the frame rate: no automatic step down to 50 fps when fewer frames go out '
+                        '(the bitrate step for a picture over the goggles\' 1 MiB limit stays)')
     p.add_argument('--tune-full', action='store_true', dest='tune_full',
                    help='let the plan take the long measuring path')
     p.add_argument('--tuning-json', action='store_true', dest='tuning_json',
