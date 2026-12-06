@@ -183,7 +183,7 @@ def _fake_deploy(monkeypatch, fire_at=None, dm=None):
             word = ('remount,rw' if 'remount,rw' in cmd else 'mkdir' if 'mkdir' in cmd else
                     'inject' if 'inject.sh' in cmd else 'bridge' if 'eyepiece.log' in cmd else cmd.split()[0])
             step('adb ' + word)()
-            return 'loader=1 0100007F:A5B4'
+            return 'loader=1\n   0: 0100007F:A5B4 00000000:0000 0A'   # a listening bridge, as /proc/net/tcp writes it
 
         def forward(self, port):
             step('adb forward')()
