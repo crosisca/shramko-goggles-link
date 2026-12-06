@@ -613,6 +613,11 @@ class Goggles:
                 for ep_out, ep_in in wanted:
                     if ep_out in addrs and ep_in in addrs:
                         links.append(Libusb1Link(dev, intf.bInterfaceNumber, ep_out, ep_in, 'libusb-1.0'))
+        # Try the links in the plan's order (MI_04 first, MI_01 as a fallback), as Windows does, not in
+        # interface order: on Goggles 3 interface 1 never answers a handshake and its timeouts cost ~17 s
+        # in detect() and again in enable() before interface 4 answers in about 2 s.
+        rank = {(p.ep_out, p.ep_in | 0x80): i for i, p in enumerate(duml.enable_plan()['ports'])}
+        links.sort(key=lambda link: (rank.get((link.ep_out, link.ep_in), len(rank)), link.iface))
         cls._mark(links, code, verdict, product)
         return cls(links, summary, adb_mode=adb, driver='libusb-1.0', n_devices=1)
 
