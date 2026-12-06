@@ -19,4 +19,7 @@ def test_mac_gui_uses_native_capture_when_built(monkeypatch, tmp_path, source, z
     monkeypatch.setitem(type(app)._start.__globals__, 'NATIVE_HELPER', helper)
     app.zoom = zoom
     app._start(source)
-    assert (['--capture', 'sck'] == started[0][-2:]) is expected
+    cmd = started[0]
+    native = '--capture' in cmd and cmd[cmd.index('--capture') + 1] == 'sck'
+    assert native is expected
+    assert ('--low-latency' in cmd) is expected     # low-latency rate control goes with the native helper

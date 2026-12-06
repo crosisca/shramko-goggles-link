@@ -122,6 +122,7 @@ class GogglesDelegate(NSObject):
             cmd += ['--zoom', str(self.zoom)]
         if source == 'desktop' and self.zoom == 1.0 and os.access(NATIVE_HELPER, os.X_OK):
             cmd += ['--capture', 'sck']     # the helper has no zoom path yet: zoomed runs use AVFoundation
+            cmd.append('--low-latency')       # VideoToolbox low-latency rate control: steadier frame sizes
         if self._redeploy_next:
             cmd.append('--redeploy')
             self._redeploy_next = False
